@@ -1,0 +1,69 @@
+name: Deploy to GitHub Pages
+
+# 触发条件：推送到 main 分支时自动部署；也可以在 Actions 页面手动触发。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 顶层默认权限：未在 job 中声明的权限一律降级为 none（最小权限原则）。
+# 构建阶段只需要读取仓库源码，所以默认给 contents: read。
+permissions:
+  contents: read
+
+# 同一时间只允许一个部署在跑，避免两次 push 交叉发布导致线上状态错乱。
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  # ---------- 阶段一：构建 ----------
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    # 构建只需要读源码，不写回仓库，因此不申请任何写权限。
+    permissions:
+      contents: read
+    steps:
+      # 1. 把仓库代码拉到 runner 上。
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # 2. 安装 .nvmrc 里指定的 Node 版本，并用 npm cache 加速依赖安装。
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+
+      # 3. 按 package-lock.json 精确安装依赖（比 npm install 更可复现）。
+      - name: Install dependencies
+        run: npm ci
+
+      # 4. 类型检查 + 打包，产物输出到 dist/。
+      - name: Build
+        run: npm run build
+
+      # 5. 把 dist/ 作为名为 github-pages 的 artifact 上传，供部署阶段取用。
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  # ---------- 阶段二：部署 ----------
+  deploy:
+    name: Deploy
+    needs: build          # 等构建成功后再部署
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write        # 调用 Pages API 创建/更新线上部署
+      id-token: write     # 申请 OIDC 令牌，让 GitHub 验证「这次部署确实由本仓库的工作流发起」
+    # 绑定 Pages 环境，部署记录会显示在 Settings → Environments 里。
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # 6. 把 artifact 发布为 GitHub Pages 站点。
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
